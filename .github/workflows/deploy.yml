@@ -1,0 +1,287 @@
+name: Deploy OrganikVibes to Production
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch: # Allow manual triggering
+
+jobs:
+  # ============================================
+  # Backend Build & Test Job
+  # ============================================
+  backend-build:
+    name: Backend Build & Tests
+    runs-on: ubuntu-latest
+    
+    strategy:
+      matrix:
+        node-version: [18.x, 20.x]
+    
+    services:
+      mongodb:
+        image: mongo:5.0
+        options: >-
+          --health-cmd mongosh
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 27017:27017
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v3
+      
+      - name: Setup Node.js
+        uses: actions/setup-node@v3
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: 'npm'
+          cache-dependency-path: 'backend/package-lock.json'
+      
+      - name: Install backend dependencies
+        working-directory: ./backend
+        run: npm install
+      
+      - name: Lint backend code
+        working-directory: ./backend
+        run: npm run lint --if-present
+        continue-on-error: true
+      
+      - name: Run backend tests
+        working-directory: ./backend
+        env:
+          NODE_ENV: test
+          MONGODB_URI: mongodb://localhost:27017/organik_vibes_test
+          JWT_SECRET: test_secret
+          RAZORPAY_KEY_ID: test_key
+          RAZORPAY_KEY_SECRET: test_secret
+        run: npm test --if-present
+        continue-on-error: true
+      
+      - name: Upload backend artifacts
+        if: success()
+        uses: actions/upload-artifact@v3
+        with:
+          name: backend-build-${{ matrix.node-version }}
+          path: backend/
+          retention-days: 5
+
+  # ============================================
+  # Frontend Build & Test Job
+  # ============================================
+  frontend-build:
+    name: Frontend Build & Tests
+    runs-on: ubuntu-latest
+    
+    strategy:
+      matrix:
+        node-version: [18.x, 20.x]
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v3
+      
+      - name: Setup Node.js
+        uses: actions/setup-node@v3
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: 'npm'
+          cache-dependency-path: 'frontend/package-lock.json'
+      
+      - name: Install frontend dependencies
+        working-directory: ./frontend
+        run: npm install
+      
+      - name: Lint frontend code
+        working-directory: ./frontend
+        run: npm run lint --if-present
+        continue-on-error: true
+      
+      - name: Run frontend tests
+        working-directory: ./frontend
+        run: npm test --if-present -- --watchAll=false --passWithNoTests
+        continue-on-error: true
+      
+      - name: Build frontend
+        working-directory: ./frontend
+        env:
+          REACT_APP_API_URL: ${{ secrets.FRONTEND_API_URL }}
+          REACT_APP_RAZORPAY_KEY_ID: ${{ secrets.RAZORPAY_KEY_ID }}
+        run: npm run build
+      
+      - name: Upload frontend artifacts
+        if: success()
+        uses: actions/upload-artifact@v3
+        with:
+          name: frontend-build-${{ matrix.node-version }}
+          path: frontend/build/
+          retention-days: 5
+
+  # ============================================
+  # Security Scanning Job
+  # ============================================
+  security:
+    name: Security Scanning
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v3
+      
+      - name: Run Trivy vulnerability scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          format: 'sarif'
+          output: 'trivy-results.sarif'
+        continue-on-error: true
+      
+      - name: Upload Trivy results
+        uses: github/codeql-action/upload-sarif@v2
+        with:
+          sarif_file: 'trivy-results.sarif'
+        if: always()
+
+  # ============================================
+  # Deploy to Render (Backend)
+  # ============================================
+  deploy-backend:
+    name: Deploy Backend to Render
+    runs-on: ubuntu-latest
+    needs: backend-build
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v3
+      
+      - name: Deploy to Render
+        run: |
+          curl -X POST "${{ secrets.RENDER_DEPLOY_HOOK_BACKEND }}" \
+            -H "Content-Type: application/json" \
+            -d '{"clearCache": true}'
+        continue-on-error: true
+      
+      - name: Trigger health check
+        run: |
+          sleep 30 # Wait for deployment to start
+          curl -f "${{ secrets.BACKEND_URL }}/api/health" || echo "Health check failed"
+        continue-on-error: true
+
+  # ============================================
+  # Deploy to GitHub Pages (Frontend)
+  # ============================================
+  deploy-frontend:
+    name: Deploy Frontend to GitHub Pages
+    runs-on: ubuntu-latest
+    needs: frontend-build
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v3
+      
+      - name: Setup Pages
+        uses: actions/configure-pages@v3
+      
+      - name: Download frontend build
+        uses: actions/download-artifact@v3
+        with:
+          name: frontend-build-20.x
+          path: frontend/build
+      
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v2
+        with:
+          path: 'frontend/build'
+      
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v2
+
+  # ============================================
+  # Notification Job
+  # ============================================
+  notify:
+    name: Send Deployment Notification
+    runs-on: ubuntu-latest
+    needs: [backend-build, frontend-build]
+    if: always()
+    
+    steps:
+      - name: Determine deployment status
+        run: |
+          if [ "${{ needs.backend-build.result }}" == "success" ] && [ "${{ needs.frontend-build.result }}" == "success" ]; then
+            echo "DEPLOY_STATUS=✅ SUCCESS" >> $GITHUB_ENV
+          else
+            echo "DEPLOY_STATUS=⚠️ FAILED (See logs for details)" >> $GITHUB_ENV
+          fi
+      
+      - name: Send Slack notification
+        if: env.SLACK_WEBHOOK_URL != ''
+        uses: slackapi/slack-github-action@v1
+        env:
+          DEPLOY_STATUS: ${{ env.DEPLOY_STATUS }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          SLACK_WEBHOOK_TYPE: INCOMING_WEBHOOK
+        with:
+          payload: |
+            {
+              "text": "OrganikVibes Deployment Status: ${{ env.DEPLOY_STATUS }}",
+              "blocks": [
+                {
+                  "type": "section",
+                  "text": {
+                    "type": "mrkdwn",
+                    "text": "*OrganikVibes Deployment*\nStatus: ${{ env.DEPLOY_STATUS }}\nBranch: ${{ github.ref }}\nCommit: ${{ github.sha }}"
+                  }
+                },
+                {
+                  "type": "section",
+                  "fields": [
+                    {
+                      "type": "mrkdwn",
+                      "text": "*Backend Build*\n${{ needs.backend-build.result }}"
+                    },
+                    {
+                      "type": "mrkdwn",
+                      "text": "*Frontend Build*\n${{ needs.frontend-build.result }}"
+                    }
+                  ]
+                }
+              ]
+            }
+        continue-on-error: true
+      
+      - name: Send email notification
+        if: failure()
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: ${{ secrets.SMTP_SERVER }}
+          server_port: ${{ secrets.SMTP_PORT }}
+          username: ${{ secrets.SMTP_USERNAME }}
+          password: ${{ secrets.SMTP_PASSWORD }}
+          subject: "⚠️ OrganikVibes Deployment Failed"
+          to: ${{ secrets.ADMIN_EMAIL }}
+          from: "CI/CD Pipeline <ci@organikvibes.com>"
+          body: |
+            Deployment failed for commit ${{ github.sha }}
+            
+            Backend Build: ${{ needs.backend-build.result }}
+            Frontend Build: ${{ needs.frontend-build.result }}
+            
+            Check logs: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        continue-on-error: true

@@ -1,0 +1,149 @@
+name: Deploy Frontend to GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'frontend/**'
+      - 'package.json'
+      - '.github/workflows/deploy-frontend.yml'
+  
+  pull_request:
+    branches:
+      - main
+      - master
+    paths:
+      - 'frontend/**'
+      - 'package.json'
+
+  # Manual trigger
+  workflow_dispatch:
+
+jobs:
+  # Job 1: Build Frontend
+  build:
+    runs-on: ubuntu-latest
+    name: Build Frontend
+    
+    steps:
+      # Step 1: Checkout code
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Step 2: Setup Node.js
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+          cache: 'npm'
+          cache-dependency-path: 'frontend/package-lock.json'
+
+      # Step 3: Install root dependencies
+      - name: Install Root Dependencies
+        run: npm install
+
+      # Step 4: Install frontend dependencies
+      - name: Install Frontend Dependencies
+        working-directory: ./frontend
+        run: npm ci
+
+      # Step 5: Run linter (optional)
+      - name: Run ESLint
+        working-directory: ./frontend
+        run: npm run lint --if-present || true
+
+      # Step 6: Build project
+      - name: Build Frontend
+        working-directory: ./frontend
+        run: npm run build
+        env:
+          CI: false
+          REACT_APP_API_URL: ${{ secrets.API_URL || 'https://api-organikvibes.onrender.com' }}
+          REACT_APP_GOOGLE_ANALYTICS_ID: ${{ secrets.GA_ID || '' }}
+          REACT_APP_FACEBOOK_PIXEL_ID: ${{ secrets.FB_PIXEL_ID || '' }}
+
+      # Step 7: Upload build artifact
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v3
+        with:
+          name: build
+          path: frontend/build/
+          retention-days: 1
+
+  # Job 2: Deploy to GitHub Pages (only on main branch)
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    name: Deploy to GitHub Pages
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      # Step 1: Download build artifact
+      - name: Download Build Artifact
+        uses: actions/download-artifact@v3
+        with:
+          name: build
+          path: ./build
+
+      # Step 2: Setup Pages
+      - name: Setup Pages
+        uses: actions/configure-pages@v3
+
+      # Step 3: Upload artifact to Pages
+      - name: Upload Artifact to Pages
+        uses: actions/upload-pages-artifact@v2
+        with:
+          path: './build'
+
+      # Step 4: Deploy to GitHub Pages
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v2
+
+  # Job 3: Lighthouse Performance Audit (on PR)
+  lighthouse:
+    runs-on: ubuntu-latest
+    name: Lighthouse Audit
+    if: github.event_name == 'pull_request'
+    
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Run Lighthouse CI
+        uses: treosh/lighthouse-ci-action@v9
+        with:
+          uploadArtifacts: true
+          temporaryPublicStorage: true
+          configPath: './frontend/lighthouserc.json'
+        continue-on-error: true
+
+  # Job 4: Notify Status
+  notify:
+    needs: [build]
+    runs-on: ubuntu-latest
+    name: Notify Deployment Status
+    if: always()
+
+    steps:
+      - name: Build Status
+        run: |
+          if [ "${{ needs.build.result }}" == "success" ]; then
+            echo "✅ Build succeeded"
+          else
+            echo "❌ Build failed"
+            exit 1
+          fi

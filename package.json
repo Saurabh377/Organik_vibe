@@ -1,0 +1,31 @@
+{
+  "name": "organik-vibes",
+  "version": "1.0.0",
+  "description": "Organik Vibes - E-commerce Platform for Organic Products",
+  "main": "backend/server.js",
+  "scripts": {
+    "install-all": "npm install && cd frontend && npm install && cd ../backend && npm install",
+    "dev": "concurrently \"npm run dev:frontend\" \"npm run dev:backend\"",
+    "dev:frontend": "cd frontend && npm start",
+    "dev:backend": "cd backend && npm run dev",
+    "dev:backend:port": "cd backend && npm run dev:port",
+    "build": "cd frontend && npm run build",
+    "start": "node backend/server.js"
+  },
+  "keywords": [
+    "organic",
+    "ecommerce",
+    "mern",
+    "react",
+    "nodejs"
+  ],
+  "author": "Apical Solution",
+  "license": "MIT",
+  "devDependencies": {
+    "autoprefixer": "^10.4.27",
+    "concurrently": "^8.2.0",
+    "cross-env": "^8.1.0",
+    "postcss": "^8.5.6",
+    "tailwindcss": "^4.2.1"
+  }
+}

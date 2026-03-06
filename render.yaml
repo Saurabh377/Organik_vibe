@@ -1,0 +1,62 @@
+# Render.yaml - Backend Deployment Configuration
+# This file tells Render how to build and run your backend
+
+services:
+  # Main API Service
+  - type: web
+    name: organik-vibes-api
+    env: node
+    repo: https://github.com/YOUR_USERNAME/organik-vibes  # Update with your repo
+    region: singapore  # Closest to India: singapore or india (if available)
+    plan: free  # free, starter ($7/mo), standard ($25/mo)
+    
+    # Build Configuration
+    buildCommand: npm install
+    startCommand: npm start
+    
+    # Environment Variables (stored in Render dashboard, not here)
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 3000
+    
+    # Disk (if using local storage)
+    disk:
+      name: logs
+      mountPath: /logs
+      sizeGB: 1  # Free tier: limited
+    
+    # Auto-deploy settings
+    autoDeploy: true
+    branch: main
+    
+    # Scaling (for paid plans)
+    scaling:
+      minInstances: 1
+      maxInstances: 3
+    
+    # Health Check
+    healthCheckPath: /api/health
+    healthCheckInterval: 30
+    
+    # Notifications
+    notifyOnFail: email
+
+  # Optional: Background Job Worker (for queue processing)
+  # Uncomment if using Bull queues for notifications
+  # - type: worker
+  #   name: organik-vibes-queue-worker
+  #   env: node
+  #   repo: https://github.com/YOUR_USERNAME/organik-vibes
+  #   region: singapore
+  #   plan: free
+  #   buildCommand: npm install
+  #   startCommand: npm run worker
+
+# Databases (optional - can use MongoDB Atlas instead)
+#databases:
+#  - name: organik-vibes-db
+#    databaseName: organik_vibes
+#    user: mongodb_user
+#    plan: free
